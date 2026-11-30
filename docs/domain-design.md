@@ -25,13 +25,17 @@ A **team** is the privacy boundary. A **membership** grants a user one role in o
 | Draft recap | Coaches of the recap's team |
 | Registration email | Account owner in the application. Server operators and authorized database access remain privileged. |
 
-Two teams on the same match never share private recaps. Posting a final score does not publish a recap. Players cannot choose a team or role during registration. Invitations are time-limited, one-use, and scoped to one roster entry. Coaches are provisioned with a trusted local CLI. Coach actions derive the team from session membership. A published recap supports explicit published updates, while ordinary draft saves apply before first publication. Unpublished data stays out of the HTML response for players. A recap revision prevents stale forms from replacing newer work. Archiving a roster entry revokes its linked account’s team access and preserves historical performance.
+Two teams on the same match never share private recaps. Posting a final score does not publish a recap. Players cannot choose a team or role during registration. Invitations are time-limited, one-use, and scoped to one roster entry. A coach can register with a new team when self-service is enabled. Existing teams can receive coaches through the trusted CLI. HTTPS-mode defaults to CLI provisioning unless explicitly configured otherwise. Coach actions derive the team from session membership. A published recap supports explicit published updates, while ordinary draft saves apply before first publication. Unpublished data stays out of the HTML response for players. A recap revision prevents stale forms from replacing newer work. Archiving a roster entry revokes its linked account’s team access and preserves historical performance.
 
 ## Code structure
 
 Flask route modules follow these contexts. League views receive only public match columns. Team views select data by team and filter feedback on the server. A shared permission module resolves membership and enforces coach, team, fixture, and roster rules before reads or writes. SQLite transactions persist each recap and its stats/feedback together. Foreign keys and unique constraints protect the new relationships, and existing roster and match records remain available.
 
 The migration retains legacy performance records. Their latest row per player and match is copied to a team recap when the player belongs to a participating team. Since the older app had no publication consent, these recaps start as private drafts. Duplicate, orphaned, or unmatched legacy rows are retained in the original table and excluded from the active recap as appropriate. Public fixtures stay visible. Legacy scores are marked final when both sides have valid, nonnegative integer scores. The migration does not infer a registered away team from a legacy free-text opponent.
+
+### Analytics
+
+Team analytics use final results from either side of the fixture. Player analytics read only the current team's published performance rows for completed matches. The roster ownership and membership rules apply to profiles and comparisons. Private notes and feedback do not enter aggregation.
 
 ## Privacy defaults and acceptance
 

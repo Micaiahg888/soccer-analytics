@@ -8,11 +8,15 @@
       <a class="button" href="{{ url_for('team_space.create_match') }}">Add match</a>
       <a class="button secondary" href="{{ url_for('team_space.edit_player') }}">Add player</a>
     </div>
+  {% elif g.member.player_id %}
+    <a class="button secondary" href="{{ url_for('team_space.player_page', player_id=g.member.player_id) }}">View my stats</a>
   {% endif %}
 </div>
-<section class="content-section" aria-label="Team record">
+<section class="content-section">
+  <h2>Team analytics</h2>
+  <p class="muted">Based on final scores for all recorded matches.</p>
   <dl class="stat-grid">
-    {% for label, total in record.items() %}<div class="panel"><dt>{{ label }}</dt><dd>{{ total }}</dd></div>{% endfor %}
+    {% for label, total in metrics %}<div class="panel"><dt>{{ label }}</dt><dd>{{ total }}</dd></div>{% endfor %}
   </dl>
 </section>
 <section class="content-section">

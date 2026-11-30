@@ -15,9 +15,24 @@ def hashed():
     return generate_password_hash(PASSWORD)
 
 
+@pytest.fixture(scope="module")
+def feedback_keys(tmp_path_factory):
+    root = tmp_path_factory.mktemp("feedback")
+    directory = root / "keys"
+    generator = create_app({"DATABASE": str(root / "setup.db"), "SECRET_KEY": "test-key", "TESTING": True})
+    result = generator.test_cli_runner().invoke(args=["feedback", "generate-key", str(directory)])
+    assert result.exit_code == 0, result.output
+    return {
+        "FEEDBACK_PUBLIC_KEY": str(directory / "public.pem"),
+        "FEEDBACK_PRIVATE_KEY": str(directory / "private.pem"),
+    }
+
+
 @pytest.fixture
-def app(tmp_path, hashed):
-    app = create_app({"DATABASE": str(tmp_path / "test.db"), "SECRET_KEY": "test-key", "TESTING": True})
+def app(tmp_path, hashed, feedback_keys):
+    app = create_app(
+        {"DATABASE": str(tmp_path / "test.db"), "SECRET_KEY": "test-key", "TESTING": True, **feedback_keys}
+    )
     with app.app_context():
         db = get_db()
         with db:
@@ -259,3 +274,131 @@ def test_legacy_stats_migrate_to_drafts(tmp_path):
         assert tuple(db.execute("SELECT team_id, published_at FROM recaps").fetchone()) == (1, None)
         assert tuple(db.execute("SELECT assists, minutes FROM recap_entries").fetchone()) == (1, 90)
         assert db.execute("SELECT COUNT(*) FROM recap_entries").fetchone()[0] == 1
+
+
+def test_coach_signup_creates_only_a_new_team_and_preserves_invitations(app):
+    newcomer = app.test_client()
+    assert "Create a coach account and team" in text(newcomer.get("/login"))
+    assert "Join with a coach invitation" in text(newcomer.get("/login"))
+    fields = {"name": "Coach", "team_name": "Ridge FC", "email": "ridge@example.test",
+              "password": PASSWORD, "team_id": "1", "role": "admin"}
+
+    assert newcomer.post("/register/coach", data=fields).status_code == 400
+    result = post(newcomer, "/register/coach", fields)
+    assert result.status_code == 302
+    assert "Ridge FC" in text(newcomer.get("/my-team"))
+    assert newcomer.get("/team/1").status_code == 404
+    with app.app_context():
+        row = get_db().execute(
+            """SELECT m.role, m.team_id, m.player_id, a.password_hash
+               FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE a.email = ?""",
+            (fields["email"],),
+        ).fetchone()
+        assert (row["role"], row["team_id"], row["player_id"]) == ("coach", 3, None)
+        assert row["password_hash"] != PASSWORD
+
+
+def test_coach_signup_duplicate_email_rolls_back_team_and_managed_mode_hides_form(app):
+    visitor = app.test_client()
+    fields = {"name": "Coach", "team_name": "New FC", "email": "harbor@example.test",
+              "password": PASSWORD}
+    assert "If you already have an account, sign in" in text(post(visitor, "/register/coach", fields))
+    duplicate = {**fields, "team_name": " harbor fc ", "email": "different@example.test"}
+    assert "team name is already in use" in text(post(visitor, "/register/coach", duplicate))
+    with app.app_context():
+        assert get_db().execute("SELECT COUNT(*) FROM teams").fetchone()[0] == 2
+        assert get_db().execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 5
+
+    app.config["COACH_SIGNUP_ENABLED"] = False
+    assert visitor.get("/register/coach").status_code == 404
+    assert "/register/coach" not in text(visitor.get("/login"))
+    assert "Join with a coach invitation" in text(visitor.get("/login"))
+
+
+def test_analytics_uses_final_scores_and_scoped_published_player_stats(app):
+    with app.app_context():
+        db = get_db()
+        with db:
+            db.execute("UPDATE matches SET is_final = 1, team_score = 2, opponent_score = 1 WHERE id = 1")
+            db.executemany(
+                """INSERT INTO matches (id, team_id, opponent_team_id, opponent, is_final, team_score, opponent_score)
+                   VALUES (?, 2, 1, 'Harbor FC', ?, ?, ?)""",
+                [(2, 1, 3, 0), (3, 0, None, None), (4, 1, 1, 1)],
+            )
+            db.executemany(
+                """INSERT INTO recaps (id, match_id, team_id, published_at) VALUES (?, ?, 1, ?)""",
+                [(1, 1, "2026-12-07"), (2, 2, None), (3, 3, "2026-12-07"), (4, 4, "2026-12-07")],
+            )
+            db.executemany(
+                """INSERT INTO recap_entries (recap_id, player_id, minutes, goals, assists)
+                   VALUES (?, 1, ?, ?, ?)""",
+                [(1, 45, 1, 2), (2, 45, 3, 0), (3, 90, 4, 0), (4, 0, 0, 0)],
+            )
+
+    alice = sign_in(app, "alice")
+    team = text(alice.get("/my-team"))
+    assert '<dt>Matches played</dt><dd>3</dd>' in team
+    assert '<dt>Record (W–D–L)</dt><dd>1–1–1</dd>' in team
+    assert '<dt>Goals for</dt><dd>3</dd>' in team
+    assert '<dt>Goals against</dt><dd>5</dd>' in team
+    assert '<dt>Win rate</dt><dd>33.3%</dd>' in team
+
+    player = text(alice.get("/player/1"))
+    for label, value in (("Appearances", "1"), ("Minutes", "45"), ("Goals", "1"),
+                         ("Assists", "2"), ("Goals per 90", "2.00")):
+        assert f"<dt>{label}</dt><dd>{value}</dd>" in player
+    assert "<dt>Goals per 90</dt><dd>—</dd>" in text(alice.get("/player/2"))
+    assert "Goals per 90" in text(alice.get("/compare?first=1&second=2"))
+    assert sign_in(app, "summit").get("/player/1").status_code == 404
+
+
+def test_feedback_uses_public_key_for_write_and_filters_before_decrypting(app):
+    coach = sign_in(app, "harbor")
+    alice = sign_in(app, "alice")
+    ben = sign_in(app, "ben")
+    private_key = app.config["FEEDBACK_PRIVATE_KEY"]
+    app.config["FEEDBACK_PRIVATE_KEY"] = None
+
+    note = "<b>Private feedback</b>" + " Keep practicing." * 21
+    assert len(note.encode("utf-8")) > 190
+    assert save_recap(coach, "publish", feedback_1=note, minutes_1="90", minutes_2="75").status_code == 302
+    with app.app_context():
+        plaintext, blob = get_db().execute(
+            "SELECT feedback, feedback_encrypted FROM recap_entries WHERE player_id = 1"
+        ).fetchone()
+        assert plaintext == "" and isinstance(blob, bytes)
+        assert note.encode("utf-8") not in blob
+
+    assert alice.get("/match/1").status_code == 503
+    assert ben.get("/match/1").status_code == 200
+    assert "Private feedback" not in text(ben.get("/match/1"))
+
+    app.config["FEEDBACK_PRIVATE_KEY"] = private_key
+    assert "&lt;b&gt;Private feedback&lt;/b&gt;" in text(alice.get("/match/1"))
+    assert "&lt;b&gt;Private feedback&lt;/b&gt;" in text(coach.get(RECAP))
+    with app.app_context():
+        db = get_db()
+        corrupted = blob[:-1] + bytes([blob[-1] ^ 1])
+        with db:
+            db.execute("UPDATE recap_entries SET feedback_encrypted = ? WHERE player_id = 1", (corrupted,))
+    assert alice.get("/match/1").status_code == 503
+    assert ben.get("/match/1").status_code == 200
+
+
+def test_existing_feedback_migration_is_idempotent(app):
+    with app.app_context():
+        db = get_db()
+        with db:
+            db.execute("INSERT INTO recaps (id, match_id, team_id, published_at) VALUES (1,1,1,'2026-11-30')")
+            db.execute("INSERT INTO recap_entries (recap_id, player_id, feedback) VALUES (1,1,'Existing note')")
+    runner = app.test_cli_runner()
+    first = runner.invoke(args=["feedback", "encrypt-existing"])
+    assert first.exit_code == 0, first.output
+    assert "Encrypted 1" in first.output
+    second = runner.invoke(args=["feedback", "encrypt-existing"])
+    assert second.exit_code == 0, second.output
+    assert "Encrypted 0" in second.output
+    with app.app_context():
+        stored = get_db().execute("SELECT feedback, typeof(feedback_encrypted) FROM recap_entries").fetchone()
+        assert tuple(stored) == ("", "blob")
+    assert "Existing note" in text(sign_in(app, "alice").get("/match/1"))

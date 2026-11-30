@@ -4,15 +4,12 @@
 <a class="back" href="{{ url_for('team_space.home') }}">← My Team</a>
 <div class="section-heading"><div><h1>{{ player.name }}</h1><p class="muted">#{{ player.number }} · {{ player.position }}</p></div></div>
 <section class="content-section">
-  <h2>Published player statistics</h2>
+  <h2>Player analytics</h2>
+  <p class="muted">Based on published stats from completed matches.</p>
   <dl class="stat-grid">
-    {% for key, label in [('games','Matches'), ('goals','Goals'), ('assists','Assists'), ('minutes','Minutes')] %}
-      <div class="panel"><dt>{{ label }}</dt><dd>{{ totals[key] }}</dd></div>
+    {% for label, total in metrics %}
+      <div class="panel"><dt>{{ label }}</dt><dd>{{ total }}</dd></div>
     {% endfor %}
-    <div class="panel"><dt>Goals per match</dt><dd>{{ '%.2f'|format(totals.goals / totals.games if totals.games else 0) }}</dd></div>
-    <div class="panel"><dt>Assists per match</dt><dd>{{ '%.2f'|format(totals.assists / totals.games if totals.games else 0) }}</dd></div>
-    <div class="panel"><dt>Goals per 90</dt><dd>{{ '%.2f'|format(90 * totals.goals / totals.minutes if totals.minutes else 0) }}</dd></div>
-    <div class="panel"><dt>Assists per 90</dt><dd>{{ '%.2f'|format(90 * totals.assists / totals.minutes if totals.minutes else 0) }}</dd></div>
   </dl>
 </section>
 {% endblock %}

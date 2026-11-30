@@ -15,10 +15,10 @@
 </form>
 {% if results %}
 <div class="fixture-grid content-section">
-  {% for player, totals in results %}
+  {% for player, metrics in results %}
     <article class="panel"><h2>{{ player.name }}</h2><dl class="profile-data">
-      {% for key, label in [('games','Matches'), ('goals','Goals'), ('assists','Assists'), ('minutes','Minutes')] %}
-        <dt>{{ label }}</dt><dd>{{ totals[key] }}</dd>
+      {% for label, total in metrics %}
+        <dt>{{ label }}</dt><dd>{{ total }}</dd>
       {% endfor %}
     </dl></article>
   {% endfor %}

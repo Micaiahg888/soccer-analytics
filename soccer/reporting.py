@@ -1,6 +1,7 @@
 from flask import request
 
 from .database import get_db
+from .feedback_crypto import decrypt_feedback, encrypt_feedback
 from .forms import field, number
 
 
@@ -15,31 +16,47 @@ def visible_recap(match_id, member):
     if recap is None:
         return None
     entries = db.execute(
-        """SELECT p.name, e.minutes, e.goals, e.assists,
-                  CASE WHEN ? OR e.player_id = ? THEN e.feedback ELSE '' END AS feedback
+        """SELECT p.name, e.player_id, e.minutes, e.goals, e.assists,
+                  CASE WHEN ? OR e.player_id = ? THEN e.feedback ELSE '' END AS feedback,
+                  CASE WHEN ? OR e.player_id = ? THEN e.feedback_encrypted END AS feedback_encrypted
            FROM recap_entries e JOIN players p ON p.id = e.player_id AND p.team_id = ?
            WHERE e.recap_id = ? AND
                  (e.minutes IS NOT NULL OR e.goals IS NOT NULL OR e.assists IS NOT NULL
                   OR ? OR e.player_id = ?)
            ORDER BY p.name, p.id""",
-        (coach, member["player_id"], member["team_id"], recap["id"], coach, member["player_id"]),
+        (coach, member["player_id"], coach, member["player_id"], member["team_id"],
+         recap["id"], coach, member["player_id"]),
     ).fetchall()
-    return {"record": recap, "entries": entries}
+    return {"record": recap, "entries": readable_feedback(entries, member["team_id"], recap["id"])}
 
 
-def edit_state(match_id, team_id):
+def readable_feedback(rows, team_id, recap_id):
+    entries = []
+    for row in rows:
+        entry = dict(row)
+        blob = entry.pop("feedback_encrypted")
+        if blob is not None:
+            entry["feedback"] = decrypt_feedback(blob, team_id, recap_id, entry["player_id"])
+        entries.append(entry)
+    return entries
+
+
+def edit_state(match_id, team_id, *, read_feedback=True):
     db = get_db()
     recap = db.execute(
         "SELECT id, team_note, published_at, revision FROM recaps WHERE match_id = ? AND team_id = ?",
         (match_id, team_id),
     ).fetchone()
     rows = db.execute(
-        """SELECT p.id, p.name, p.number, p.position, e.minutes, e.goals, e.assists, e.feedback
+        """SELECT p.id, p.name, p.number, p.position, e.minutes, e.goals, e.assists,
+                  e.feedback, e.feedback_encrypted, p.id AS player_id
            FROM players p LEFT JOIN recap_entries e ON e.player_id = p.id AND e.recap_id = ?
            WHERE p.team_id = ? AND (p.archived = 0 OR e.recap_id IS NOT NULL)
            ORDER BY p.number, p.name, p.id""",
         (recap["id"] if recap else None, team_id),
     ).fetchall()
+    if recap is not None and read_feedback:
+        rows = readable_feedback(rows, team_id, recap["id"])
     return recap, rows
 
 
@@ -52,7 +69,7 @@ def save_recap(match_id, team_id):
     db = get_db()
     with db:
         db.execute("BEGIN IMMEDIATE")
-        recap, roster = edit_state(match_id, team_id)
+        recap, roster = edit_state(match_id, team_id, read_feedback=False)
         current_revision = recap["revision"] if recap else 0
         if submitted_revision != current_revision:
             raise ValueError("This recap changed in another session. Copy your edits, reload, and try again.")
@@ -87,10 +104,15 @@ def save_recap(match_id, team_id):
                RETURNING id""",
             (match_id, team_id, note, action == "publish"),
         ).fetchone()["id"]
+        encrypted_entries = [
+            (recap_id, player_id, minutes, goals, assists,
+             encrypt_feedback(note, team_id, recap_id, player_id) if note else None)
+            for player_id, minutes, goals, assists, note in entries
+        ]
         db.execute("DELETE FROM recap_entries WHERE recap_id = ?", (recap_id,))
         db.executemany(
-            """INSERT INTO recap_entries (recap_id, player_id, minutes, goals, assists, feedback)
+            """INSERT INTO recap_entries (recap_id, player_id, minutes, goals, assists, feedback_encrypted)
                VALUES (?, ?, ?, ?, ?, ?)""",
-            [(recap_id, *entry) for entry in entries],
+            encrypted_entries,
         )
     return action

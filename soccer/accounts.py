@@ -5,7 +5,7 @@ import sqlite3
 import time
 
 import click
-from flask import Blueprint, abort, g, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .database import get_db
@@ -56,6 +56,45 @@ def login():
                 return redirect(url_for("team_space.home"))
         error = "Email or password was incorrect."
     return render_template("account.html", mode="login", error=error)
+
+
+@bp.route("/register/coach", methods=("GET", "POST"))
+def register_coach():
+    if not current_app.config["COACH_SIGNUP_ENABLED"]:
+        abort(404)
+    if g.member is not None:
+        return redirect(url_for("team_space.home"))
+
+    error = None
+    if request.method == "POST":
+        db = get_db()
+        try:
+            name = field("name", "Display name", 80)
+            team_name = field("team_name", "Team name", 100)
+            email = email_address(request.form.get("email", ""))
+            hashed = password_hash(request.form.get("password", ""))
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                existing_names = db.execute("SELECT name FROM teams")
+                if any(row["name"].strip().casefold() == team_name.casefold() for row in existing_names):
+                    raise ValueError("That team name is already in use. Choose another name.")
+                team_id = db.execute("INSERT INTO teams (name) VALUES (?)", (team_name,)).lastrowid
+                account_id = db.execute(
+                    "INSERT INTO accounts (display_name, email, password_hash) VALUES (?, ?, ?)",
+                    (name, email, hashed),
+                ).lastrowid
+                db.execute(
+                    "INSERT INTO memberships (account_id, team_id, role) VALUES (?, ?, 'coach')",
+                    (account_id, team_id),
+                )
+            session.clear()
+            session["account_id"] = account_id
+            return redirect(url_for("team_space.home"))
+        except ValueError as problem:
+            error = str(problem)
+        except sqlite3.IntegrityError:
+            error = "We couldn’t create the account. If you already have an account, sign in."
+    return render_template("account.html", mode="coach_signup", error=error)
 
 
 @bp.post("/logout")

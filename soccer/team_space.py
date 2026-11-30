@@ -2,6 +2,7 @@ from datetime import date
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
+from .analytics import player_metrics, team_metrics
 from .database import get_db
 from .forms import field, number
 from .league import FIXTURE_SELECT, fixture_by_id
@@ -9,18 +10,6 @@ from .permissions import own_fixture, roster_player, team_access
 from .reporting import edit_state, save_recap
 
 bp = Blueprint("team_space", __name__)
-
-PLAYER_TOTALS = """
-    SELECT COUNT(CASE WHEN e.recap_id IS NOT NULL AND
-              (e.minutes IS NOT NULL OR e.goals IS NOT NULL OR e.assists IS NOT NULL) THEN 1 END) AS games,
-           COALESCE(SUM(e.minutes), 0) AS minutes,
-           COALESCE(SUM(e.goals), 0) AS goals,
-           COALESCE(SUM(e.assists), 0) AS assists
-    FROM recaps r JOIN recap_entries e ON r.id = e.recap_id
-    JOIN players p ON p.id = e.player_id AND p.team_id = r.team_id
-    WHERE r.published_at IS NOT NULL AND e.player_id = ? AND r.team_id = ?
-"""
-
 
 @bp.get("/my-team")
 @team_access()
@@ -40,14 +29,6 @@ def home():
         " WHERE m.team_id = ? OR m.opponent_team_id = ? ORDER BY m.date DESC, m.id DESC",
         (team_id, team_id),
     ).fetchall()
-    record = {"Played": 0, "Wins": 0, "Draws": 0, "Losses": 0}
-    for fixture in fixtures:
-        if not fixture["is_final"]:
-            continue
-        home, away = fixture["team_score"], fixture["opponent_score"]
-        points, conceded = (home, away) if fixture["team_id"] == team_id else (away, home)
-        record["Played"] += 1
-        record["Wins" if points > conceded else "Losses" if points < conceded else "Draws"] += 1
     statuses = {
         row["match_id"]: "Published" if row["published_at"] else "Draft"
         for row in db.execute(
@@ -56,7 +37,7 @@ def home():
         )
     }
     return render_template(
-        "my_team.html", players=players, fixtures=fixtures, record=record,
+        "my_team.html", players=players, fixtures=fixtures, metrics=team_metrics(fixtures, team_id),
         statuses=statuses, coach=is_coach,
     )
 
@@ -73,8 +54,8 @@ def team_page(team_id):
 @team_access()
 def player_page(player_id):
     player = roster_player(player_id)
-    totals = get_db().execute(PLAYER_TOTALS, (player_id, g.member["team_id"])).fetchone()
-    return render_template("player.html", player=player, totals=totals)
+    metrics = player_metrics(player_id, g.member["team_id"])
+    return render_template("player.html", player=player, metrics=metrics)
 
 
 @bp.get("/compare")
@@ -93,7 +74,7 @@ def compare():
         if any(value not in choices for value in selected):
             abort(404)
         results = [
-            (choices[player_id], db.execute(PLAYER_TOTALS, (player_id, team_id)).fetchone())
+            (choices[player_id], player_metrics(player_id, team_id))
             for player_id in selected
         ]
     return render_template("compare.html", players=players, selected=selected, results=results)

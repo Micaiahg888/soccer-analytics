@@ -11,3 +11,6 @@ soccer.db
 .venv/
 instance/
 .pytest_cache/
+
+# Local RSA keys
+*.pem

@@ -18,7 +18,7 @@ def close_db(_error=None):
         db.close()
 
 
-def initialize():
+def initialize_v1():
     db = get_db()
     if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
         return
@@ -55,6 +55,17 @@ def initialize():
                  ON latest.id = s.id
         """)
         db.execute("PRAGMA user_version = 1")
+
+
+def initialize():
+    initialize_v1()
+    db = get_db()
+    if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                db.execute("ALTER TABLE recap_entries ADD COLUMN feedback_encrypted BLOB")
+                db.execute("PRAGMA user_version = 2")
 
 
 def init_app(app):

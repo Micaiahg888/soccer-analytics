@@ -94,6 +94,7 @@ tbody tr:last-child > * { border-bottom: 0; }
 .profile-data { display: grid; grid-template-columns: max-content 1fr; gap: .55rem 1.2rem; }
 .profile-data dt, .stat-grid dt { color: var(--muted); font-weight: 700; }
 .profile-data dd { overflow-wrap: anywhere; }
+.stat-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .stat-grid dd { font-size: 1.7rem; font-weight: 800; }
 .account-panel { display: grid; gap: 1rem; }
 @media (max-width: 35rem) {
