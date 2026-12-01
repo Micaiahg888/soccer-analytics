@@ -8,3 +8,9 @@ soccer.db
 
 # PyCharm / IDE files
 .idea/
+.venv/
+instance/
+.pytest_cache/
+
+# Local RSA keys
+*.pem
